@@ -30,17 +30,8 @@ export const solanaDeposit = async (
     recipient = args.recipient;
   }
   const { amount, idPath } = args;
-  const params = [JSON.parse(args.types), args.values];
-  await client.solanaDeposit({ amount, params, recipient });
+  await client.solanaDeposit({ amount, recipient });
 };
-
-task("solana-deposit", "Solana deposit", solanaDeposit)
-  .addParam("amount", "Amount of SOL to deposit")
-  .addParam("recipient", "Universal contract address")
-  .addOptionalParam("solanaNetwork", "Solana Network", "devnet")
-  .addOptionalParam("idPath", "Path to id.json", "~/.config/solana/id.json")
-  .addParam("types", "The types of the parameters (example: ['string'])")
-  .addVariadicPositionalParam("values", "The values of the parameters");
 
 export const getKeypairFromFile = async (filepath: string) => {
   const path = await import("path");
@@ -72,3 +63,9 @@ export const getKeypairFromFile = async (filepath: string) => {
   }
   return Keypair.fromSecretKey(parsedFileContents);
 };
+
+task("solana-deposit", "Solana deposit", solanaDeposit)
+  .addParam("amount", "Amount of SOL to deposit")
+  .addParam("recipient", "Universal contract address")
+  .addOptionalParam("solanaNetwork", "Solana Network", "devnet")
+  .addOptionalParam("idPath", "Path to id.json", "~/.config/solana/id.json");

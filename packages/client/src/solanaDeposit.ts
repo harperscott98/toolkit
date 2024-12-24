@@ -2,10 +2,10 @@ import * as anchor from "@coral-xyz/anchor";
 import { TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { Transaction } from "@solana/web3.js";
 import { getEndpoints } from "@zetachain/networks";
+import Gateway_IDL from "@zetachain/protocol-contracts-solana/idl/gateway.json";
 import { ethers } from "ethers";
 
 import { ZetaChainClient } from "./client";
-import Gateway_IDL from "./idl/gateway.json";
 
 const SEED = "meta";
 
@@ -13,7 +13,6 @@ export const solanaDeposit = async function (
   this: ZetaChainClient,
   args: {
     amount: number;
-    params: any[];
     recipient: string;
   }
 ) {
@@ -80,16 +79,9 @@ export const solanaDeposit = async function (
 
   try {
     const tx = new anchor.web3.Transaction();
-    const m = Buffer.from(
-      ethers.utils.arrayify(
-        args.recipient +
-          ethers.utils.defaultAbiCoder
-            .encode(args.params[0], args.params[1])
-            .slice(2)
-      )
-    );
+    const recipient = Buffer.from(ethers.utils.arrayify(args.recipient));
     const depositInstruction = await gatewayProgram.methods
-      .deposit(depositAmount, m)
+      .deposit(depositAmount, recipient)
       .accounts({
         pda: pdaAccount,
         signer: this.solanaAdapter
