@@ -1,20 +1,17 @@
-import confirm from "@inquirer/confirm";
-import axios from "axios";
-import * as bitcoin from "bitcoinjs-lib";
-import { Command } from "commander";
-import ECPairFactory from "ecpair";
+import { Command, Option } from "commander";
 import { ethers } from "ethers";
-import * as ecc from "tiny-secp256k1";
 import { z } from "zod";
 
-import { BITCOIN_FEES } from "../../../../types/bitcoin.constants";
-import type { BtcUtxo } from "../../../../types/bitcoin.types";
+import { BITCOIN_LIMITS } from "../../../../types/bitcoin.constants";
 import { depositAndCallOptionsSchema } from "../../../../types/bitcoin.types";
 import {
-  makeCommitTransaction,
-  makeRevealTransaction,
-  SIGNET,
-} from "../../../../utils/bitcoin.helpers";
+  addCommonOptions,
+  createAndBroadcastTransactions,
+  displayAndConfirmTransaction,
+  fetchUtxos,
+  setupBitcoinKeyPair,
+} from "../../../../utils/bitcoin.command.helpers";
+import { calculateFees } from "../../../../utils/bitcoin.helpers";
 import {
   bitcoinEncode,
   EncodingFormat,
@@ -32,99 +29,71 @@ type DepositAndCallOptions = z.infer<typeof depositAndCallOptionsSchema>;
  * @param options - Command options including amounts, addresses, and contract parameters
  */
 const main = async (options: DepositAndCallOptions) => {
-  // Initialize Bitcoin library with ECC implementation
-  bitcoin.initEccLib(ecc);
-
-  // Set up Bitcoin key pair
-  const ECPair = ECPairFactory(ecc);
-  const key = ECPair.fromPrivateKey(Buffer.from(options.privateKey, "hex"), {
-    network: SIGNET,
-  });
-  const { address } = bitcoin.payments.p2wpkh({
-    network: SIGNET,
-    pubkey: key.publicKey,
-  });
-
-  // Get available UTXOs
-  const utxos = (
-    await axios.get<BtcUtxo[]>(`${options.api}/address/${address}/utxo`)
-  ).data;
-
-  // Encode contract call data for inscription
-  const encodedPayload = new ethers.AbiCoder().encode(
-    options.types,
-    options.values
+  const { key, address } = setupBitcoinKeyPair(
+    options.privateKey,
+    options.name
   );
-  const inscriptionData = Buffer.from(
-    bitcoinEncode(
-      options.receiver,
-      Buffer.from(trimOx(encodedPayload), "hex"),
-      options.revertAddress,
-      OpCode.DepositAndCall,
-      EncodingFormat.EncodingFmtABI
-    ),
-    "hex"
-  );
+  const utxos = await fetchUtxos(address, options.api);
 
-  // Convert BTC amount to satoshis
-  const amountSatBig = ethers.parseUnits(options.amount, 8);
-  if (amountSatBig > Number.MAX_SAFE_INTEGER) {
-    throw new Error("Amount exceeds JS safe-integer range");
+  let data;
+  let payload;
+  if (
+    options.types &&
+    options.values &&
+    options.receiver &&
+    options.revertAddress
+  ) {
+    // Encode contract call data for inscription
+    payload = new ethers.AbiCoder().encode(options.types, options.values);
+    data = Buffer.from(
+      bitcoinEncode(
+        options.receiver,
+        Buffer.from(trimOx(payload), "hex"),
+        options.revertAddress,
+        OpCode.DepositAndCall,
+        EncodingFormat.EncodingFmtABI
+      ),
+      "hex"
+    );
+  } else if (options.data) {
+    data = Buffer.from(options.data, "hex");
+  } else {
+    throw new Error(
+      "Provide either data or types, values, receiver, and revert address"
+    );
   }
-  const amountSat = Number(amountSatBig);
+
+  const amount =
+    BITCOIN_LIMITS.MIN_COMMIT_AMOUNT + BITCOIN_LIMITS.ESTIMATED_REVEAL_FEE;
+
+  const { commitFee, revealFee, totalFee } = calculateFees(data);
 
   // Display transaction information and confirm
-  console.log(`
-Network: Signet
-Amount: ${options.amount} BTC
-Gateway: ${options.gateway}
-Universal Contract: ${options.receiver}
-Revert Address: ${options.revertAddress}
-Operation: DepositAndCall
-Encoded Message: ${encodedPayload}
-Encoding Format: ABI
-Raw Inscription Data: ${inscriptionData.toString("hex")}
-`);
-  await confirm({ message: "Proceed?" }, { clearPromptOnDone: true });
+  await displayAndConfirmTransaction({
+    amount: options.amount,
+    commitFee,
+    encodedMessage: payload,
+    encodingFormat: "ABI",
+    gateway: options.gateway,
+    network: "Signet",
+    operation: "DepositAndCall",
+    rawInscriptionData: data.toString("hex"),
+    receiver: options.receiver,
+    revealFee,
+    revertAddress: options.revertAddress,
+    sender: address,
+    totalFee,
+  });
 
-  // Create and broadcast commit transaction
-  const commit = await makeCommitTransaction(
+  await createAndBroadcastTransactions(
     key,
     utxos,
-    address!,
-    inscriptionData,
+    address,
+    data,
     options.api,
-    amountSat
+    amount,
+    options.gateway
   );
-
-  const commitTxid = (
-    await axios.post<string>(`${options.api}/tx`, commit.txHex, {
-      headers: { "Content-Type": "text/plain" },
-    })
-  ).data;
-
-  console.log("Commit TXID:", commitTxid);
-
-  // Create and broadcast reveal transaction
-  const revealHex = makeRevealTransaction(
-    commitTxid,
-    0,
-    amountSat,
-    options.gateway,
-    BITCOIN_FEES.DEFAULT_REVEAL_FEE_RATE,
-    {
-      controlBlock: commit.controlBlock,
-      internalKey: commit.internalKey,
-      leafScript: commit.leafScript,
-    },
-    key
-  );
-  const revealTxid = (
-    await axios.post<string>(`${options.api}/tx`, revealHex, {
-      headers: { "Content-Type": "text/plain" },
-    })
-  ).data;
-  console.log("Reveal TXID:", revealTxid);
 };
 
 /**
@@ -136,18 +105,24 @@ export const depositAndCallCommand = new Command()
   .description(
     "Deposit BTC and call a contract on ZetaChain (using inscriptions)"
   )
-  .requiredOption("-r, --receiver <address>", "ZetaChain receiver address")
+  .option("-r, --receiver <address>", "ZetaChain receiver address")
   .requiredOption(
     "-g, --gateway <address>",
     "Bitcoin gateway (TSS) address",
     "tb1qy9pqmk2pd9sv63g27jt8r657wy0d9ueeh0nqur"
   )
-  .requiredOption("-t, --types <types...>", "ABI types")
-  .requiredOption("-v, --values <values...>", "Values corresponding to types")
-  .requiredOption("-a, --revert-address <address>", "Revert address")
-  .requiredOption("--amount <btcAmount>", "BTC amount to inscribe (in BTC)")
-  .option("--api <url>", "Bitcoin API", "https://mempool.space/signet/api")
-  .requiredOption("--private-key <key>", "Bitcoin private key")
+  .option("-t, --types <types...>", "ABI types")
+  .option("-v, --values <values...>", "Values corresponding to types")
+  .option("-a, --revert-address <address>", "Revert address")
+  .requiredOption("--amount <btcAmount>", "BTC amount to send (in BTC)")
+  .addOption(
+    new Option("--data <data>", "Pass raw data").conflicts([
+      "types",
+      "values",
+      "revert-address",
+      "receiver",
+    ])
+  )
   .action(async (opts) => {
     const validated = validateAndParseSchema(
       opts,
@@ -158,3 +133,5 @@ export const depositAndCallCommand = new Command()
     );
     await main(validated);
   });
+
+addCommonOptions(depositAndCallCommand);
