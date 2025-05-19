@@ -2,24 +2,32 @@ import { Command } from "commander";
 import { z } from "zod";
 
 import {
+  evmAddressSchema,
   namePkRefineRule,
   stringArraySchema,
   typesAndValuesLengthRefineRule,
+  validAmountSchema,
 } from "../../../../types/shared.schema";
-import { handleError, validateAndParseSchema } from "../../../../utils";
 import {
-  addCommonEvmDepositCommandOptions,
-  baseEvmDepositOptionsSchema,
+  handleError,
+  printEvmTransactionDetails,
+  validateAndParseSchema,
+} from "../../../../utils";
+import {
+  addCommonEvmCommandOptions,
+  baseEvmOptionsSchema,
+  checkSufficientBalance,
   confirmTransaction,
   prepareRevertOptions,
   prepareTxOptions,
   setupTransaction,
 } from "../../../../utils/evm.command.helpers";
 import { parseAbiValues } from "../../../../utils/parseAbiValues";
-import { parseJson } from "../../../../utils/parseJson";
 
-const depositAndCallOptionsSchema = baseEvmDepositOptionsSchema
+const depositAndCallOptionsSchema = baseEvmOptionsSchema
   .extend({
+    amount: validAmountSchema,
+    erc20: evmAddressSchema.optional(),
     types: stringArraySchema,
     values: stringArraySchema.min(1, "At least one value is required"),
   })
@@ -33,7 +41,23 @@ type DepositAndCallOptions = z.infer<typeof depositAndCallOptionsSchema>;
 
 const main = async (options: DepositAndCallOptions) => {
   try {
-    const { client, signer } = await setupTransaction(options);
+    const { client, provider, signer, chainId } = setupTransaction(options);
+
+    await checkSufficientBalance(
+      provider,
+      signer,
+      options.amount,
+      options.erc20
+    );
+
+    await printEvmTransactionDetails(signer, chainId, {
+      amount: options.amount,
+      callOnRevert: options.callOnRevert,
+      erc20: options.erc20,
+      onRevertGasLimit: options.onRevertGasLimit,
+      receiver: options.receiver,
+      revertMessage: options.revertMessage,
+    });
 
     const stringifiedTypes = JSON.stringify(options.types);
 
@@ -47,7 +71,6 @@ Parameter types: ${stringifiedTypes}
     if (!isConfirmed) return;
 
     const values = parseAbiValues(stringifiedTypes, options.values);
-    const parsedTypes = parseJson(stringifiedTypes, stringArraySchema);
 
     const tx = await client.evmDepositAndCall({
       amount: options.amount,
@@ -56,7 +79,7 @@ Parameter types: ${stringifiedTypes}
       receiver: options.receiver,
       revertOptions: prepareRevertOptions(options, signer),
       txOptions: prepareTxOptions(options),
-      types: parsedTypes,
+      types: options.types,
       values,
     });
     console.log("Transaction hash:", tx.hash);
@@ -76,7 +99,12 @@ export const depositAndCallCommand = new Command(
   "Deposit tokens and call a contract on ZetaChain from an EVM-compatible chain"
 );
 
-addCommonEvmDepositCommandOptions(depositAndCallCommand)
+addCommonEvmCommandOptions(depositAndCallCommand)
+  .requiredOption("--amount <amount>", "Amount of tokens to deposit")
+  .option(
+    "--erc20 <address>",
+    "ERC20 token address (optional for native token deposits)"
+  )
   .requiredOption(
     "--types <types...>",
     "List of parameter types (e.g. uint256 address)"
