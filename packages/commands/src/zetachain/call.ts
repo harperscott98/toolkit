@@ -6,7 +6,6 @@ import {
   hexStringSchema,
   namePkRefineRule,
   stringArraySchema,
-  typesAndDataExclusivityRefineRule,
   typesAndValuesLengthRefineRule,
 } from "../../../../types/shared.schema";
 import { handleError, validateAndParseSchema } from "../../../../utils";
@@ -15,6 +14,7 @@ import {
   addCommonZetachainCommandOptions,
   baseZetachainOptionsSchema,
   confirmZetachainTransaction,
+  getZevmGatewayAddress,
   prepareCallOptions,
   prepareRevertOptions,
   prepareTxOptions,
@@ -32,10 +32,6 @@ const callOptionsSchema = baseZetachainOptionsSchema
     message: typesAndValuesLengthRefineRule.message,
     path: typesAndValuesLengthRefineRule.path,
   })
-  .refine(typesAndDataExclusivityRefineRule.rule, {
-    message: typesAndDataExclusivityRefineRule.message,
-    path: typesAndDataExclusivityRefineRule.path,
-  })
   .refine(functionTypesValuesConsistencyRule.rule, {
     message: functionTypesValuesConsistencyRule.message,
     path: functionTypesValuesConsistencyRule.path,
@@ -48,15 +44,21 @@ const main = async (options: CallOptions) => {
   try {
     const { client } = setupZetachainTransaction(options);
 
+    const gatewayZetaChain = getZevmGatewayAddress(
+      options.network,
+      options.gatewayZetachain
+    );
+
     if (options.data) {
       console.log(`Contract call details:
 Raw data: ${options.data}
+ZetaChain Gateway: ${gatewayZetaChain}
 `);
 
       const response = await client.zetachainCall({
         callOptions: prepareCallOptions(options),
         data: options.data,
-        gatewayZetaChain: options.gatewayZetachain,
+        gatewayZetaChain,
         receiver: options.receiver,
         revertOptions: prepareRevertOptions(options),
         txOptions: prepareTxOptions(options),
@@ -71,6 +73,7 @@ Raw data: ${options.data}
 Function: ${options.function}
 Function parameters: ${options.values?.join(", ")}
 Parameter types: ${stringifiedTypes}
+ZetaChain Gateway: ${gatewayZetaChain}
 `);
 
       const isConfirmed = await confirmZetachainTransaction(options);
